@@ -2,10 +2,176 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TFS Email Copier</title>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+  <style>
+    body {
+      font-family: "Segoe UI", Arial, sans-serif;
+      padding: 16px;
+      color: #1f1f1f;
+    }
+    h1 {
+      font-size: 16px;
+      color: #365F91; /* ERA blue */
+      margin-bottom: 4px;
+    }
+    p.sub {
+      font-size: 12px;
+      color: #555;
+      margin-top: 0;
+    }
+    button {
+      background-color: #365F91;
+      color: #fff;
+      border: none;
+      padding: 10px 18px;
+      font-size: 14px;
+      border-radius: 4px;
+      cursor: pointer;
+      margin-top: 8px;
+    }
+    button:hover {
+      background-color: #2c4d77;
+    }
+    button:disabled {
+      background-color: #aab8cb;
+      cursor: default;
+    }
+    #status {
+      margin-top: 10px;
+      font-size: 13px;
+      min-height: 18px;
+    }
+    #status.ok { color: #1a7f37; }
+    #status.err { color: #c0392b; }
+    #preview {
+      margin-top: 12px;
+      white-space: pre-wrap;
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 11px;
+      border: 1px solid #d0d0d0;
+      border-radius: 4px;
+      padding: 8px;
+      max-height: 320px;
+      overflow: auto;
+      background: #fafafa;
+    }
+    #fallback-area {
+      width: 100%;
+      height: 1px;
+      opacity: 0;
+      position: absolute;
+      left: -9999px;
+    }
+  </style>
 </head>
 <body>
-  <!-- This file is required by the manifest's FunctionFile reference.
-       No functions are needed here since the ribbon button opens a task pane directly. -->
+  <h1>TFS Email Copier</h1>
+  <p class="sub">Copies From / Sent / To / Cc / Subject + body for this email, formatted for pasting into TFS history.</p>
+
+  <button id="copyBtn">Copy formatted email</button>
+  <div id="status"></div>
+  <div id="preview"></div>
+  <textarea id="fallback-area"></textarea>
+
+  <script>
+    Office.onReady(() => {
+      document.getElementById("copyBtn").addEventListener("click", copyForTFS);
+    });
+
+    function escapeForDisplay(text) {
+      return text;
+    }
+
+    function formatRecipients(list) {
+      if (!list || list.length === 0) return "";
+      return list.map(r => `${r.displayName} <${r.emailAddress}>`).join("; ");
+    }
+
+    // Matches Outlook's own "From: ... Sent: <Weekday>, <Month> <Day>, <Year> <Time>" style
+    function formatSentDate(date) {
+      const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+      const months = ["January", "February", "March", "April", "May", "June",
+                       "July", "August", "September", "October", "November", "December"];
+      const day = days[date.getDay()];
+      const month = months[date.getMonth()];
+      const dateNum = date.getDate();
+      const year = date.getFullYear();
+      let hours = date.getHours();
+      const minutes = date.getMinutes().toString().padStart(2, "0");
+      const ampm = hours >= 12 ? "PM" : "AM";
+      hours = hours % 12;
+      if (hours === 0) hours = 12;
+      return `${day}, ${month} ${dateNum}, ${year} ${hours}:${minutes} ${ampm}`;
+    }
+
+    function setStatus(message, isError) {
+      const el = document.getElementById("status");
+      el.textContent = message;
+      el.className = isError ? "err" : "ok";
+    }
+
+    function copyToClipboard(text) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(text);
+      }
+      // Fallback for environments without the async Clipboard API
+      const area = document.getElementById("fallback-area");
+      area.style.position = "static";
+      area.style.left = "0";
+      area.style.opacity = "1";
+      area.value = text;
+      area.select();
+      const ok = document.execCommand("copy");
+      area.style.position = "absolute";
+      area.style.left = "-9999px";
+      area.style.opacity = "0";
+      return ok ? Promise.resolve() : Promise.reject(new Error("execCommand copy failed"));
+    }
+
+    function copyForTFS() {
+      const btn = document.getElementById("copyBtn");
+      btn.disabled = true;
+      setStatus("Reading email...", false);
+
+      const item = Office.context.mailbox.item;
+      const from = item.from;
+      const to = item.to;
+      const cc = item.cc;
+      const subject = item.subject || "(no subject)";
+      const sentDate = item.dateTimeCreated;
+
+      item.body.getAsync(Office.CoercionType.Text, (result) => {
+        btn.disabled = false;
+
+        if (result.status === Office.AsyncResultStatus.Failed) {
+          setStatus("Error reading email body: " + result.error.message, true);
+          return;
+        }
+
+        const body = result.value || "";
+
+        let header =
+          "From: " + (from ? `${from.displayName} <${from.emailAddress}>` : "") + "\n" +
+          "Sent: " + formatSentDate(sentDate) + "\n" +
+          "To: " + formatRecipients(to) + "\n";
+
+        if (cc && cc.length > 0) {
+          header += "Cc: " + formatRecipients(cc) + "\n";
+        }
+
+        header += "Subject: " + subject + "\n\n";
+
+        const fullText = header + body;
+
+        document.getElementById("preview").textContent = escapeForDisplay(fullText);
+
+        copyToClipboard(fullText)
+          .then(() => setStatus("Copied to clipboard. Paste into TFS history.", false))
+          .catch((err) => setStatus("Clipboard error: " + err.message + ". You can manually select the text below and copy it.", true));
+      });
+    }
+  </script>
 </body>
 </html>
